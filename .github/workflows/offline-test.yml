@@ -1,0 +1,46 @@
+# Test on a real x86-64 Ubuntu 24.04 machine: build the sample's zip, cut the internet, install it.
+name: offline-test
+on: [push, workflow_dispatch]
+permissions: {contents: read}
+jobs:
+  amd64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the sample's zip
+        run: |
+          (cd examples/hello && docker compose build)
+          build/build-package.sh amd64 examples/hello test
+          (cd dist && sha256sum -c *.sha256)
+          mkdir ~/t && python3 -m zipfile -e dist/*.zip ~/t
+      - name: Remove the runner's Docker and cut the internet
+        run: |
+          sudo systemctl stop docker.socket docker containerd || true
+          sudo apt-get purge -y -qq 'moby-*' containerd docker-ce docker-ce-cli containerd.io >/dev/null 2>&1 || true
+          sudo rm -rf /var/lib/docker /etc/docker /usr/bin/docker /usr/local/bin/docker*
+          if command -v docker; then echo "Docker still installed"; exit 1; fi
+          # Only the runner agent (this user) may open new outside connections; root, _apt and containers may not.
+          for t in iptables ip6tables; do
+            sudo $t -I OUTPUT 1 -o lo -j ACCEPT
+            sudo $t -I OUTPUT 2 -m owner --uid-owner "$(id -u)" -j ACCEPT
+            sudo $t -I OUTPUT 3 -o docker0 -j ACCEPT   # Docker's port proxy (root) to the containers
+            sudo $t -I OUTPUT 4 -o br-+ -j ACCEPT
+            sudo $t -I OUTPUT 5 -m conntrack --ctstate NEW -j REJECT
+          done
+          sudo iptables -I FORWARD 1 -m conntrack --ctstate NEW ! -o docker0 -j REJECT
+          if sudo timeout 10 curl -fsS -o /dev/null https://archive.ubuntu.com; then echo "internet still reachable"; exit 1; fi
+      - name: Install
+        run: cd ~/t/hello-offline-test-ubuntu24.04-amd64 && sudo bash install.sh
+      - name: Check the app
+        run: |
+          curl -fsS http://127.0.0.1:8080/ | grep "It works offline"
+          cd /opt/hello && sudo docker compose ps
+          if sudo docker compose config --images | grep -F @; then echo "an image is still named by digest"; exit 1; fi
+          sudo test "$(sudo stat -c %a conf/redis.conf)" = 400
+          again="$(cd ~/t/hello-offline-test-ubuntu24.04-amd64 && sudo bash install.sh 2>&1)"; echo "$again"; [[ "$again" == *'Already installed'* ]]
+      - name: Turn the internet back on (for the log upload)
+        if: always()
+        run: |
+          for t in iptables ip6tables; do sudo $t -D OUTPUT -m conntrack --ctstate NEW -j REJECT || true; done
+          sudo iptables -D FORWARD -m conntrack --ctstate NEW ! -o docker0 -j REJECT || true

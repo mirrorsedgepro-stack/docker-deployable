@@ -1,0 +1,22 @@
+# Sample app for build/build-package.sh. It has one image of each kind: named by tag, pinned by digest, built here.
+services:
+  web:
+    image: nginx:1.30-alpine
+    restart: unless-stopped
+    ports: ["${HELLO_PORT:-8080}:80"]
+    volumes: ["./html:/usr/share/nginx/html:ro"]
+    healthcheck: {test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/"], interval: 5s, retries: 12}
+
+  cache:
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    restart: unless-stopped
+    command: ["redis-server", "/conf/redis.conf"]
+    volumes: ["./conf:/conf:ro"]             # setup.sh makes it on the server, with that server's own password
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$(sed -n 's/^requirepass //p' /conf/redis.conf)\" ping | grep -q PONG"]
+      interval: 5s
+      retries: 12
+
+  tick:
+    build: ./tick
+    restart: unless-stopped
